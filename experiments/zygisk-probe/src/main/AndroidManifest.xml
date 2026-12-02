@@ -1,0 +1,6 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application android:label="HyperPasskey callback experiment" android:allowBackup="false" />
+    <instrumentation
+        android:name="dev.localtest.hpsf.probe.Probe"
+        android:targetPackage="${applicationId}" />
+</manifest>

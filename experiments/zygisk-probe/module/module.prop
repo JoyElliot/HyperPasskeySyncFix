@@ -1,0 +1,6 @@
+id=hpsf_zygisk_probe
+name=HyperPasskey Zygisk loader experiment
+version=1
+versionCode=1
+author=HyperPasskey Sync Fix
+description=Reports Zygisk loading to the project's two test processes.
