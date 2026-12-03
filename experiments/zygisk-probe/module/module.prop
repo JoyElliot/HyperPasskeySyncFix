@@ -3,4 +3,4 @@ name=HyperPasskey Sync Fix
 version=1
 versionCode=1
 author=JoyElliot
-description=仅测试 Zygisk 加载 / Zygisk loading test only
+description=修复移植 HyperOS 上的小米密钥云同步和通行密钥服务 / Restores cloud sync for Xiaomi keys and fixes passkey services on HyperOS ports.
