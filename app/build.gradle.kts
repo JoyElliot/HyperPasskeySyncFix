@@ -1,6 +1,9 @@
 plugins {
-    id("com.android.application") version "9.2.1"
+    id("com.android.application")
 }
+
+val moduleVersionCode = providers.gradleProperty("MODULE_VERSION_CODE").get().toInt()
+val moduleVersionName = providers.gradleProperty("MODULE_VERSION_NAME").get()
 
 android {
     enableKotlin = false
@@ -11,8 +14,8 @@ android {
         applicationId = "dev.localtest.xiaomicloudsync"
         minSdk = 34
         targetSdk = 37
-        versionCode = 20
-        versionName = "0.18.0"
+        versionCode = moduleVersionCode
+        versionName = moduleVersionName
     }
 
     compileOptions {
@@ -22,5 +25,6 @@ android {
 }
 
 dependencies {
+    implementation(project(":core"))
     compileOnly("io.github.libxposed:api:102.0.0")
 }
