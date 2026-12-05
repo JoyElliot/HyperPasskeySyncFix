@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HyperPasskeySyncFix"
-include(":core", ":app")
+include(":core", ":app", ":zygisk-payload")
