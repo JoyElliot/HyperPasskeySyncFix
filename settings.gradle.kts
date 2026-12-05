@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "HyperPasskeySyncFix"
-include(":app")
+include(":core", ":app")
