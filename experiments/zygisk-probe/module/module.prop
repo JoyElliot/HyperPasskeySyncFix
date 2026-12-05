@@ -1,6 +1,0 @@
-id=hpsf_zygisk_probe
-name=HyperPasskey Sync Fix
-version=1
-versionCode=1
-author=JoyElliot
-description=修复移植 HyperOS 上的小米密钥云同步和通行密钥服务 / Restores cloud sync for Xiaomi keys and fixes passkey services on HyperOS ports.
