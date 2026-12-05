@@ -1,0 +1,34 @@
+Third-Party Licenses (Zygisk Edition)
+=====================================
+
+HyperPasskey Sync Fix source code is licensed under the Apache License, Version 2.0 (see LICENSE).
+The LSPosed APK edition depends only on the compile-time libxposed API (Apache License 2.0).
+
+The Zygisk module binary (zygisk/*.so) statically links the following third-party open-source components:
+
+1. LSPlant & DexBuilder
+   - Source: https://github.com/LSPosed/LSPlant (pinned via third_party/LSPlant)
+   - License: GNU Lesser General Public License v3.0 (LGPL-3.0)
+   - Notice: The distributed Zygisk module ZIP is a Combined Work incorporating LSPlant
+     and DexBuilder under LGPL-3.0 (see LICENSE.LGPL-3.0). Complete corresponding source
+     and build scripts are available in the project repository.
+
+2. Dobby (io.github.vvb2060.ndk:dobby:1.2)
+   - Source: https://github.com/jmpews/Dobby / https://github.com/vvb2060/dobby-android
+   - License: Apache License, Version 2.0
+
+3. xDL
+   - Source: https://github.com/hexhacking/xDL
+   - License: MIT License (Copyright (c) 2020-2024 HexHacking Team)
+
+4. parallel-hashmap
+   - Source: https://github.com/greg7mdp/parallel-hashmap
+   - License: Apache License, Version 2.0
+
+5. LLVM libc++ (org.lsposed.libcxx:libcxx)
+   - Source: https://github.com/llvm/llvm-project / https://github.com/LSPosed/libcxx-prefab
+   - License: Apache License v2.0 with LLVM Exceptions
+
+6. Zygisk API v4 Header (zygisk.hpp)
+   - Source: https://github.com/topjohnwu/zygisk-module-sample (commit 7bb941a)
+   - License: Permissive (Copyright 2022-2023 John "topjohnwu" Wu)
