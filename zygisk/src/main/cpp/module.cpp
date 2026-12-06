@@ -2,13 +2,11 @@
 #include <dobby.h>
 #include <jni.h>
 #include <sys/mman.h>
-#include <sys/system_properties.h>
 #include <unistd.h>
 
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <string>
 #include <string_view>
 
 #include "payload_dex.h"
@@ -25,27 +23,31 @@ constexpr const char *kPasswordsPackage = "com.miui.passwords";
 constexpr const char *kPasswordsSyncProcess = "com.miui.passwords:sync";
 constexpr const char *kBootstrapClass = "dev.localtest.xiaomicloudsync.zygisk.ZygiskBootstrap";
 
+constexpr jsize kCloudLen = 21;
+constexpr jsize kPasswordsLen = 18;
+constexpr jsize kPasswordsSyncLen = 23;
+
 #define ALOGI(...) __android_log_print(ANDROID_LOG_INFO, kLogTag, __VA_ARGS__)
 #define ALOGW(...) __android_log_print(ANDROID_LOG_WARN, kLogTag, __VA_ARGS__)
 
 jobject g_payload_loader = nullptr;
 
-bool IsTargetDevice() {
-    char device[PROP_VALUE_MAX] = {};
-    __system_property_get("ro.product.device", device);
-    return std::strcmp(device, "marble") == 0;
-}
+struct TargetMatch {
+    const char *package_name;
+    const char *process_name;
+};
 
-const char *TargetPackageForProcess(const char *process_name) {
-    if (!process_name) return nullptr;
-    if (std::strcmp(process_name, kCloudPackage) == 0) {
-        return kCloudPackage;
+TargetMatch MatchTargetProcess(const char *name, jsize len) {
+    if (len == kCloudLen && std::memcmp(name, kCloudPackage, kCloudLen) == 0) {
+        return {kCloudPackage, kCloudPackage};
     }
-    if (std::strcmp(process_name, kPasswordsPackage) == 0 ||
-        std::strcmp(process_name, kPasswordsSyncProcess) == 0) {
-        return kPasswordsPackage;
+    if (len == kPasswordsLen && std::memcmp(name, kPasswordsPackage, kPasswordsLen) == 0) {
+        return {kPasswordsPackage, kPasswordsPackage};
     }
-    return nullptr;
+    if (len == kPasswordsSyncLen && std::memcmp(name, kPasswordsSyncProcess, kPasswordsSyncLen) == 0) {
+        return {kPasswordsPackage, kPasswordsSyncProcess};
+    }
+    return {nullptr, nullptr};
 }
 
 void *InlineHooker(void *target, void *hooker) {
@@ -69,8 +71,33 @@ bool CheckAndClearException(JNIEnv *env, const char *step) {
     if (!env->ExceptionCheck()) {
         return false;
     }
+    jthrowable ex = env->ExceptionOccurred();
     env->ExceptionClear();
-    ALOGW("Zygisk step failed with Java exception: %s", step);
+    if (ex) {
+        jclass cls = env->GetObjectClass(ex);
+        jmethodID to_str = cls ? env->GetMethodID(cls, "toString", "()Ljava/lang/String;") : nullptr;
+        auto msg = to_str ? static_cast<jstring>(env->CallObjectMethod(ex, to_str)) : nullptr;
+        if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            msg = nullptr;
+        }
+        if (msg) {
+            const char *chars = env->GetStringUTFChars(msg, nullptr);
+            if (chars) {
+                ALOGW("Zygisk step failed (%s): %s", step, chars);
+                env->ReleaseStringUTFChars(msg, chars);
+            } else {
+                ALOGW("Zygisk step failed with Java exception: %s", step);
+            }
+            env->DeleteLocalRef(msg);
+        } else {
+            ALOGW("Zygisk step failed with Java exception: %s", step);
+        }
+        if (cls) env->DeleteLocalRef(cls);
+        env->DeleteLocalRef(ex);
+    } else {
+        ALOGW("Zygisk step failed with Java exception: %s", step);
+    }
     return true;
 }
 
@@ -241,7 +268,12 @@ public:
     }
 
     void preAppSpecialize(zygisk::AppSpecializeArgs *args) override {
-        if (!IsTargetDevice() || !args || !args->nice_name) {
+        if (!args || !args->nice_name) {
+            api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
+            return;
+        }
+        const jsize len = env_->GetStringUTFLength(args->nice_name);
+        if (len != kCloudLen && len != kPasswordsLen && len != kPasswordsSyncLen) {
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
@@ -250,22 +282,18 @@ public:
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
             return;
         }
-        const char *pkg = TargetPackageForProcess(name);
-        if (pkg != nullptr) {
-            target_package_ = pkg;
-            process_name_ = name;
-            should_inject_ = true;
-        } else {
+        target_ = MatchTargetProcess(name, len);
+        env_->ReleaseStringUTFChars(args->nice_name, name);
+        if (target_.package_name == nullptr) {
             api_->setOption(zygisk::DLCLOSE_MODULE_LIBRARY);
         }
-        env_->ReleaseStringUTFChars(args->nice_name, name);
     }
 
     void postAppSpecialize(const zygisk::AppSpecializeArgs *) override {
-        if (!should_inject_ || target_package_ == nullptr) {
+        if (target_.package_name == nullptr) {
             return;
         }
-        InstallInTargetProcess(env_, target_package_, process_name_.c_str());
+        InstallInTargetProcess(env_, target_.package_name, target_.process_name);
     }
 
     void preServerSpecialize(zygisk::ServerSpecializeArgs *) override {
@@ -275,9 +303,7 @@ public:
 private:
     zygisk::Api *api_ = nullptr;
     JNIEnv *env_ = nullptr;
-    const char *target_package_ = nullptr;
-    std::string process_name_;
-    bool should_inject_ = false;
+    TargetMatch target_{nullptr, nullptr};
 };
 
 }  // namespace

@@ -36,7 +36,6 @@ public final class ZygiskBootstrap {
     @SuppressLint({"PrivateApi", "DiscouragedPrivateApi", "SoonBlockedPrivateApi"})
     public static void bootstrap(String expectedPackage) {
         ZygiskRuntime runtime = new ZygiskRuntime();
-        PasskeySyncInstaller installer = new PasskeySyncInstaller(runtime);
         try {
             Class<?> loadedApk = Class.forName("android.app.LoadedApk");
             Method createClassLoader = loadedApk.getDeclaredMethod("createOrUpdateClassLoaderLocked", List.class);
@@ -56,7 +55,7 @@ public final class ZygiskBootstrap {
                     String pkg = (String) packageNameField.get(self);
                     ClassLoader loader = (ClassLoader) classLoaderField.get(self);
                     if (expectedPackage.equals(pkg) && loader != null && initialized.compareAndSet(false, true)) {
-                        installer.onPackageReady(true, pkg, loader);
+                        new PasskeySyncInstaller(runtime).onPackageReady(true, pkg, loader);
                     }
                 }
                 return result;
@@ -145,6 +144,8 @@ public final class ZygiskBootstrap {
                         callArgs = safeArgs;
                     } else if (safeArgs.length <= 1) {
                         callArgs = EMPTY_ARGS;
+                    } else if (safeArgs.length == 2) {
+                        callArgs = new Object[]{safeArgs[1]};
                     } else {
                         callArgs = Arrays.copyOfRange(safeArgs, 1, safeArgs.length);
                     }
