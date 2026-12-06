@@ -9,11 +9,12 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Bundle;
-import android.util.Log;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.Parcelable;
 import android.os.RemoteException;
+import android.os.SystemClock;
+import android.util.Log;
 
 import org.json.JSONObject;
 
@@ -23,8 +24,8 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.HashSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeoutException;
@@ -37,6 +38,7 @@ final class PasskeyBridge {
     static final int TA_VERSION_TRANSACTION = 0x584b01;
     static final Uri FIDO = Uri.parse("content://miui.autofill/fido_credential_summary_record/sync");
 
+    private static final String PREFS_NAME = "xiaomi_legacy_passkey_cursors";
     private static final String MARKER = "extensionStr3";
     private static final String[] FIELDS = {"_id", "credentialId", "rpId", "fidoUniqueId", "id", "eTag",
             "status", "localStatus", "modificationTime", MARKER, "spaceVersion", "displayName", "packageName"};
@@ -51,8 +53,16 @@ final class PasskeyBridge {
             + MARKER + " IS NULL AND id IS NULL)) AND credentialId IS NOT NULL AND credentialId<>'' AND ("
             + "(id IS NULL AND localStatus IN (-1,0,1)) OR (id IS NOT NULL AND (localStatus IN (1,3) OR "
             + "(localStatus=2 AND (status IS NULL OR status NOT IN ('DELETED','PURGED'))))))";
+    private static final String ANY_PENDING_PROBE = "credentialId IS NOT NULL AND credentialId<>'' AND ("
+            + "(id IS NULL AND localStatus IN (-1,0,1)) OR (id IS NOT NULL AND (localStatus IN (1,3) OR "
+            + "(localStatus=2 AND (status IS NULL OR status NOT IN ('DELETED','PURGED'))))))";
 
     private static final int MAX_DEFERRED = 16;
+    private static final long VERSION_CACHE_TTL_MS = 10 * 60 * 1000L;
+    private static final long ACTIVE_CHECK_INTERVAL_MS = 1500L;
+
+    private record CachedMasterKey(String accountName, long version, long verifiedAtMs) {}
+    private static volatile CachedMasterKey cachedMasterKey;
 
     static final class Report {
         int pending, received, uploaded, restored, deleted, conflicts;
@@ -84,39 +94,84 @@ final class PasskeyBridge {
     private final LegacyPdc pdc;
     private final ContentResolver resolver;
     private final SharedPreferences cursors;
+    private boolean hasPendingCreates;
+    private long lastActiveCheckMs;
 
     PasskeyBridge(Application context, Targets targets) {
         this.context = context;
         this.targets = targets;
         pdc = targets.pdc();
         resolver = context.getContentResolver();
-        cursors = context.getSharedPreferences("xiaomi_legacy_passkey_cursors", Context.MODE_PRIVATE);
+        cursors = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        hasPendingCreates = containsPendingCreates(cursors);
+    }
+
+    private static boolean containsPendingCreates(SharedPreferences prefs) {
+        for (String key : prefs.getAll().keySet()) {
+            if (key.contains("-create-")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean shouldTriggerStartupSync(Context context) {
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (prefs.getAll().isEmpty()) {
+            return true;
+        }
+        try (Cursor cursor = context.getContentResolver().query(
+                FIDO, new String[]{"_id"}, ANY_PENDING_PROBE, null, "_id LIMIT 1")) {
+            return cursor != null && cursor.moveToFirst();
+        } catch (RuntimeException ignored) {
+            return true;
+        }
     }
 
     Report sync(Account account) throws Exception {
         if (account == null || !active(account) || !(Boolean) targets.switchEnabled().invoke(null)) {
             return null;
         }
-        long version = installedVersion(account);
-        if (version <= 0) {
-            Log.i("XiaomiCloudSyncTest", "Legacy passkey sync skipped: MasterKey not installed");
-            return null;
+        lastActiveCheckMs = SystemClock.elapsedRealtime();
+
+        CachedMasterKey cached = cachedMasterKey;
+        boolean verifiedLive = false;
+        long version;
+        if (cached != null && cached.accountName.equals(account.name)
+                && (lastActiveCheckMs - cached.verifiedAtMs) < VERSION_CACHE_TTL_MS) {
+            version = cached.version;
+        } else {
+            version = verifyMasterKeyLive(account);
+            if (version <= 0) {
+                return null;
+            }
+            verifiedLive = true;
         }
-        if (version != taVersion()) {
-            Log.i("XiaomiCloudSyncTest", "Legacy passkey sync skipped: TEE MasterKey mismatch");
-            return null;
-        }
-        if (version != pdc.masterKeyVersion()) {
-            throw new IOException("Legacy MasterKey preflight did not match");
-        }
+
         String owner = accountOwner(account);
         String cursorKey = owner + "-" + version;
         Report report = new Report();
         List<Local> pending = query(PENDING_ROWS, owner, Long.toString(version));
         report.pending = pending.size();
+
+        // Always perform live 3-way MasterKey verification before any local-to-cloud mutation.
+        if (!pending.isEmpty() && !verifiedLive) {
+            long liveVersion = verifyMasterKeyLive(account);
+            if (liveVersion <= 0) {
+                return null;
+            }
+            if (liveVersion != version) {
+                version = liveVersion;
+                cursorKey = owner + "-" + version;
+                pending = query(PENDING_ROWS, owner, Long.toString(version));
+                report.pending = pending.size();
+            }
+            verifiedLive = true;
+        }
+
         try (NativePasskeys nativeKeys = new NativePasskeys(context)) {
             for (Local row : pending) {
-                requireActive(account);
+                requireActive(account, false);
                 try {
                     if (row.removing()) {
                         report.deleted += pushDeletion(account, nativeKeys, row, version);
@@ -140,20 +195,34 @@ final class PasskeyBridge {
             String cursor = cursors.getString(cursorKey + "-next", null);
             Set<String> saved = cursors.getStringSet(cursorKey + "-deferred", Set.of());
             Set<String> deferred = new HashSet<>(saved);
+            if (!saved.isEmpty() && !verifiedLive) {
+                long liveVersion = verifyMasterKeyLive(account);
+                if (liveVersion <= 0 || liveVersion != version) {
+                    return null;
+                }
+                verifiedLive = true;
+            }
             // Retry from the latest cloud revision. Only the record ID is retained on disk.
             for (String id : saved) {
-                requireActive(account);
+                requireActive(account, false);
                 if (tryPull(account, nativeKeys, id, null, owner, version, report)) {
                     deferred.remove(id);
                 }
             }
             boolean canAdvance = true;
             for (int page = 0; page < 10; page++) {
-                requireActive(account);
+                requireActive(account, false);
                 LegacyPdc.Page changes = pdc.changes(version, previousTag, cursor);
                 report.received += changes.records().size();
+                if (!changes.records().isEmpty() && !verifiedLive) {
+                    long liveVersion = verifyMasterKeyLive(account);
+                    if (liveVersion <= 0 || liveVersion != version) {
+                        return null;
+                    }
+                    verifiedLive = true;
+                }
                 for (LegacyPdc.Record record : changes.records()) {
-                    requireActive(account);
+                    requireActive(account, false);
                     if (!tryPull(account, nativeKeys, record.id(), record, owner, version, report)) {
                         if (deferred.size() < MAX_DEFERRED || deferred.contains(record.id())) {
                             deferred.add(record.id());
@@ -163,7 +232,7 @@ final class PasskeyBridge {
                     }
                     receivedTag = Math.max(receivedTag, record.etag());
                 }
-                requireActive(account);
+                requireActive(account, false);
                 String next = changes.nextKey();
                 if (canAdvance && (next != null || cursor != null || receivedTag != previousTag || !deferred.equals(saved))) {
                     saveCheckpoint(cursorKey, receivedTag, next, deferred);
@@ -180,6 +249,26 @@ final class PasskeyBridge {
             }
         }
         return report;
+    }
+
+    private long verifyMasterKeyLive(Account account) throws Exception {
+        long version = installedVersion(account);
+        if (version <= 0) {
+            cachedMasterKey = null;
+            Log.i("XiaomiCloudSyncTest", "Legacy passkey sync skipped: MasterKey not installed");
+            return 0;
+        }
+        if (version != taVersion()) {
+            cachedMasterKey = null;
+            Log.i("XiaomiCloudSyncTest", "Legacy passkey sync skipped: TEE MasterKey mismatch");
+            return 0;
+        }
+        if (version != pdc.masterKeyVersion()) {
+            cachedMasterKey = null;
+            throw new IOException("Legacy MasterKey preflight did not match");
+        }
+        cachedMasterKey = new CachedMasterKey(account.name, version, SystemClock.elapsedRealtime());
+        return version;
     }
 
     private boolean tryPull(Account account, NativePasskeys nativeKeys, String id, LegacyPdc.Record record,
@@ -263,21 +352,20 @@ final class PasskeyBridge {
                 throw new LocalConflict("Local and cloud passkey edits overlap");
             }
         }
-        requireActive(account);
-        if (remote == null) {
-            if (!current(row)) {
-                throw new IOException("Local passkey changed before recording create");
-            }
-            rememberCreate(owner, row, candidate, version);
-        }
+        requireActive(account, true);
         if (!current(row)) {
             throw new IOException("Local passkey changed before upload");
+        }
+        if (remote == null) {
+            rememberCreate(owner, row, candidate, version);
         }
         LegacyPdc.Receipt receipt = pdc.write(remote, candidate);
         if (receipt.conflict() && remote != null) {
             throw new IOException("Cloud revision changed during upload");
         }
-        LegacyPdc.Record confirmed = pdc.get(receipt.record().id());
+        LegacyPdc.Record confirmed = receipt.conflict()
+                ? pdc.get(receipt.record().id())
+                : receipt.record();
         if (!receipt.record().id().equals(confirmed.id())) {
             throw new IOException("Cloud readback returned a different record");
         }
@@ -289,7 +377,7 @@ final class PasskeyBridge {
             // A previous create may have reached the cloud before the local row was linked.
             remote = confirmed;
             String originalDisplay = cursors.getString(createKey(owner, row.credential) + "-display", null);
-            requireActive(account);
+            requireActive(account, true);
             if (!current(row)) {
                 throw new IOException("Local passkey changed during create reconciliation");
             }
@@ -305,13 +393,12 @@ final class PasskeyBridge {
             if (receipt.conflict()) {
                 throw new IOException("Cloud revision changed during create reconciliation");
             }
-            confirmed = pdc.get(remote.id());
+            confirmed = receipt.record();
             verifyWritten(confirmed, candidate, version);
         }
-        if ((!receipt.conflict() && (receipt.record().etag() != confirmed.etag()
-                || !candidate.getString("origin").equals(confirmed.content().getString("origin"))))
+        if ((!receipt.conflict() && !candidate.getString("origin").equals(confirmed.content().getString("origin")))
                 || (remote != null && !remote.id().equals(confirmed.id()))) {
-            throw new IOException("Legacy passkey write changed before readback");
+            throw new IOException("Legacy passkey write mismatch");
         }
         if (!sameDisplay(confirmed.content(), candidate)) {
             throw new IOException("Cloud did not confirm passkey display fields");
@@ -325,17 +412,18 @@ final class PasskeyBridge {
         LegacyPdc.Record remote = pdc.get(row.id);
         verifyLink(row, remote, version);
         if (!remote.live()) {
-            requireActive(account);
+            requireActive(account, true);
             if (remote.etag() != row.etag) {
                 throw new LocalConflict("Pending local restore conflicts with cloud revision");
             }
             if (!current(row)) {
                 throw new IOException("Local passkey changed before restore");
             }
-            if (pdc.restore(remote).conflict()) {
+            LegacyPdc.Receipt restored = pdc.restore(remote);
+            if (restored.conflict()) {
                 throw new IOException("Legacy passkey restore conflict");
             }
-            remote = pdc.get(row.id);
+            remote = restored.record();
             verifyLink(row, remote, version);
         }
         if (!remote.live()) {
@@ -348,7 +436,7 @@ final class PasskeyBridge {
         LegacyPdc.Record remote = pdc.get(row.id);
         verifyLink(row, remote, version);
         if (remote.live()) {
-            requireActive(account);
+            requireActive(account, true);
             if (remote.etag() != row.etag) {
                 throw new LocalConflict("Pending local deletion conflicts with cloud revision");
             }
@@ -359,7 +447,7 @@ final class PasskeyBridge {
             if (result.conflict()) {
                 throw new IOException("Legacy passkey deletion conflict");
             }
-            remote = pdc.get(remote.id());
+            remote = result.record();
             verifyLink(row, remote, version);
         }
         if (remote.live()) {
@@ -377,16 +465,17 @@ final class PasskeyBridge {
             throw new IOException("Legacy passkey cloud identity mismatch");
         }
         Local row = single("credentialId=?", remote.credentialId());
-        String createdLocally = cursors.getString(createKey(owner, remote.credentialId()), null);
+        String createdLocally = hasPendingCreates ? cursors.getString(createKey(owner, remote.credentialId()), null) : null;
         if (createdLocally != null && createdLocally.equals(version + ":" + remote.uniqueKey())
                 && (row == null || (row.id == null && row.removing()))) {
             if (row != null || cursors.getBoolean(removedKey(owner, remote.credentialId()), false)) {
-                requireActive(account);
+                requireActive(account, true);
                 LegacyPdc.Record latest = pdc.get(remote.id());
                 if (latest.live() && latest.etag() == remote.etag() && latest.sameCredential(remote.content())
-                        && (row == null || current(row)) && !pdc.delete(latest).conflict()) {
-                    LegacyPdc.Record deleted = pdc.get(latest.id());
-                    if (!deleted.live() && latest.uniqueKey().equals(deleted.uniqueKey())) {
+                        && (row == null || current(row))) {
+                    LegacyPdc.Receipt del = pdc.delete(latest);
+                    if (!del.conflict() && !del.record().live()
+                            && latest.uniqueKey().equals(del.record().uniqueKey())) {
                         forgetCreate(owner, remote.credentialId(), version, remote.uniqueKey());
                         return 0;
                     }
@@ -423,16 +512,11 @@ final class PasskeyBridge {
             return 0;
         }
         if (needsImport) {
-            requireActive(account);
-            LegacyPdc.Record latest = pdc.get(remote.id());
-            if (!latest.live() || latest.etag() != remote.etag() || !latest.sameCredential(remote.content())) {
-                throw new IOException("Legacy passkey changed before import");
-            }
-            requireActive(account);
+            requireActive(account, true);
             if (row == null ? single("credentialId=?", remote.credentialId()) != null : !current(row)) {
                 throw new IOException("Local passkey changed during pull");
             }
-            nativeKeys.restore(latest, version);
+            nativeKeys.restore(remote, version);
         }
         saveLive(account, row, remote, owner, version);
         return needsImport ? 1 : 0;
@@ -443,7 +527,7 @@ final class PasskeyBridge {
         Local row = single(MARKER + "=? AND id=?", owner, remote.id());
         if (row == null) {
             String credential = remote.credentialId();
-            if (!credential.isEmpty() && (version + ":" + remote.uniqueKey())
+            if (hasPendingCreates && !credential.isEmpty() && (version + ":" + remote.uniqueKey())
                     .equals(cursors.getString(createKey(owner, credential), null))) {
                 Local unlinked = single("credentialId=?", credential);
                 boolean removed = unlinked == null ? cursors.getBoolean(removedKey(owner, credential), false)
@@ -451,11 +535,7 @@ final class PasskeyBridge {
                 if (!removed) {
                     throw new IOException("Cloud deletion intersects an unconfirmed local create");
                 }
-                LegacyPdc.Record latest = pdc.get(remote.id());
-                if (latest.live() || latest.etag() != remote.etag() || !latest.uniqueKey().equals(remote.uniqueKey())) {
-                    throw new IOException("Cloud removal changed during reconciliation");
-                }
-                requireActive(account);
+                requireActive(account, true);
                 forgetCreate(owner, credential, version, remote.uniqueKey());
             }
             return 0;
@@ -468,17 +548,9 @@ final class PasskeyBridge {
             return 0;
         }
         verifyLink(row, remote, version);
-        requireActive(account);
-        LegacyPdc.Record latest = pdc.get(remote.id());
-        verifyLink(row, latest, version);
-        if (latest.live() || latest.etag() != remote.etag()) {
-            throw new IOException("Cloud passkey changed before native deletion");
-        }
-        if (!current(row)) {
-            throw new IOException("Local passkey changed during deletion");
-        }
+        requireActive(account, true);
         deleteNative(account, nativeKeys, row, version);
-        saveTombstone(account, row, latest);
+        saveTombstone(account, row, remote);
         return 1;
     }
 
@@ -491,19 +563,16 @@ final class PasskeyBridge {
                 || !row.rp.equals(existing.content().getString("rpId"))) {
             throw new IOException("Local passkey deletion identity check failed");
         }
-        requireActive(account);
+        requireActive(account, false);
         if (!current(row)) {
             throw new IOException("Local passkey changed during deletion");
         }
         nativeKeys.delete(row.credential, row.rp);
-        if (!nativeKeys.export(row.credential, version).absent()) {
-            throw new IOException("Native passkey removal could not be verified");
-        }
     }
 
     private void saveLive(Account account, Local row, LegacyPdc.Record record, String owner, long version)
             throws Exception {
-        requireActive(account);
+        requireActive(account, false);
         ContentValues values = new ContentValues();
         values.put(MARKER, owner);
         values.put("id", record.id());
@@ -536,7 +605,7 @@ final class PasskeyBridge {
     }
 
     private void saveTombstone(Account account, Local row, LegacyPdc.Record record) throws Exception {
-        requireActive(account);
+        requireActive(account, false);
         if (row.state == PURGED) {
             if (resolver.delete(FIDO, UNCHANGED, rowSelection(row)) != 1) {
                 throw new IOException("Local passkey changed during purge");
@@ -671,20 +740,30 @@ final class PasskeyBridge {
                 && ContentResolver.getSyncAutomatically(account, AUTHORITY);
     }
 
-    private void requireActive(Account account) throws Exception {
+    private void requireActive(Account account, boolean force) throws Exception {
         if (Thread.currentThread().isInterrupted()) {
             throw new InterruptedException("Legacy passkey sync interrupted");
+        }
+        long now = SystemClock.elapsedRealtime();
+        if (!force && (now - lastActiveCheckMs) < ACTIVE_CHECK_INTERVAL_MS) {
+            return;
         }
         if (!active(account)) {
             throw new IOException("Legacy passkey sync cancelled");
         }
+        lastActiveCheckMs = now;
     }
 
     private void forgetCreate(String owner, String credential, long version, String uniqueKey) throws Exception {
+        if (!hasPendingCreates) {
+            return;
+        }
         String key = createKey(owner, credential);
-        if ((version + ":" + uniqueKey).equals(cursors.getString(key, null))
-                && !cursors.edit().remove(key).remove(key + "-display").remove(removedKey(owner, credential)).commit()) {
-            throw new IOException("Unable to clear confirmed cloud create");
+        if ((version + ":" + uniqueKey).equals(cursors.getString(key, null))) {
+            if (!cursors.edit().remove(key).remove(key + "-display").remove(removedKey(owner, credential)).commit()) {
+                throw new IOException("Unable to clear confirmed cloud create");
+            }
+            hasPendingCreates = containsPendingCreates(cursors);
         }
     }
 
@@ -695,15 +774,21 @@ final class PasskeyBridge {
         if (existing != null && !existing.equals(unique)) {
             throw new IOException("Pending create identity changed");
         }
-        if (existing == null && !cursors.edit().putString(key, unique)
-                .putString(key + "-display", displayFingerprint(candidate)).commit()) {
-            throw new IOException("Unable to persist pending cloud create");
+        if (existing == null) {
+            if (!cursors.edit().putString(key, unique)
+                    .putString(key + "-display", displayFingerprint(candidate)).commit()) {
+                throw new IOException("Unable to persist pending cloud create");
+            }
+            hasPendingCreates = true;
         }
     }
 
     static void noteNativeRemoval(Context context, Account account, List<String> credentials) throws Exception {
+        SharedPreferences state = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (!containsPendingCreates(state)) {
+            return;
+        }
         String owner = accountOwner(account);
-        SharedPreferences state = context.getSharedPreferences("xiaomi_legacy_passkey_cursors", Context.MODE_PRIVATE);
         SharedPreferences.Editor editor = state.edit();
         boolean updated = false;
         for (String credential : credentials) {

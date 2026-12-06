@@ -33,6 +33,7 @@ public final class PasskeySyncInstaller {
     private final HookRuntime runtime;
     private final AtomicBoolean gateLogged = new AtomicBoolean();
     private final AtomicBoolean syncRequested = new AtomicBoolean();
+    private volatile Handler mainHandler;
     // Accessed only by the debounced callback on the process main looper.
     private Account periodicAccount;
     private record ScheduledSync(Account account, SyncResult result) {}
@@ -275,7 +276,7 @@ public final class PasskeySyncInstaller {
             }
             Object result = chain.proceed();
             if (Boolean.TRUE.equals(result)) {
-                requestSoon(app, accountLookup);
+                requestSoon(app, accountLookup, true);
             }
             return result;
         });
@@ -305,7 +306,7 @@ public final class PasskeySyncInstaller {
         Method accountLookup = TargetResolver.xiaomiAccount(loader);
         hooks.intercept(TargetResolver.requiredMethod(instance.getDeclaringClass(), "onCreate", void.class), chain -> {
             Object result = chain.proceed();
-            requestSoon((Application) chain.getThisObject(), accountLookup);
+            requestSoon((Application) chain.getThisObject(), accountLookup, false);
             return result;
         });
         Class<?> provider = loader.loadClass(PASSWORDS + ".datacenter.db.PrivacyDataProvider");
@@ -319,7 +320,7 @@ public final class PasskeySyncInstaller {
                     && "content://miui.autofill/fido_credential_summary_record".equals(uri.toString())
                     && values.containsKey("localStatus")) {
                 try {
-                    requestSoon((Application) instance.get(null), accountLookup);
+                    requestSoon((Application) instance.get(null), accountLookup, true);
                 } catch (Exception failure) {
                     logFailure("Passkey management change", failure);
                 }
@@ -328,21 +329,23 @@ public final class PasskeySyncInstaller {
         });
     }
 
-    private void requestSoon(Application app, Method accountLookup) {
+    private void requestSoon(Application app, Method accountLookup, boolean immediate) {
         if (app == null || !syncRequested.compareAndSet(false, true)) {
             return;
         }
-        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+        mainHandler().postDelayed(() -> {
             syncRequested.set(false);
             try {
                 Account current = (Account) accountLookup.invoke(null, app);
                 if (current != null && ContentResolver.getMasterSyncAutomatically()
                         && ContentResolver.getSyncAutomatically(current, PasskeyBridge.AUTHORITY)) {
                     Bundle extras = PasskeyBridge.syncExtras();
-                    ContentResolver.requestSync(current, PasskeyBridge.AUTHORITY, extras);
                     if (!current.equals(periodicAccount)) {
                         ContentResolver.addPeriodicSync(current, PasskeyBridge.AUTHORITY, extras, 15 * 60L);
                         periodicAccount = current;
+                    }
+                    if (immediate || PasskeyBridge.shouldTriggerStartupSync(app)) {
+                        ContentResolver.requestSync(current, PasskeyBridge.AUTHORITY, extras);
                     }
                 } else {
                     periodicAccount = null;
@@ -351,6 +354,15 @@ public final class PasskeySyncInstaller {
                 logFailure("Legacy passkey scheduling", failure);
             }
         }, 1500);
+    }
+
+    private Handler mainHandler() {
+        Handler handler = mainHandler;
+        if (handler == null) {
+            handler = new Handler(Looper.getMainLooper());
+            mainHandler = handler;
+        }
+        return handler;
     }
 
     private void safeDeoptimize(Method method) {
