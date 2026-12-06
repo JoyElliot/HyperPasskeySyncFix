@@ -1,0 +1,40 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:translateY="1.3">
+        <path
+            android:pathData="M 32.777,51.017 A 21.431,21.431 0 0 1 73.423,44.943 M 66.222,44.056 L 73.423,44.943 L 75.058,37.873"
+            android:strokeColor="#290B2A85"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="3.881" />
+        <path
+            android:pathData="M 75.223,56.983 A 21.431,21.431 0 0 1 34.577,63.057 M 41.778,63.944 L 34.577,63.057 L 32.942,70.127"
+            android:strokeColor="#290B2A85"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:strokeWidth="3.881" />
+        <path
+            android:fillColor="#290B2A85"
+            android:fillType="evenOdd"
+            android:pathData="M 46.326,46.146 C 41.993,46.146 38.472,49.666 38.472,54 C 38.472,58.334 41.993,61.854 46.326,61.854 C 49.576,61.854 52.285,59.959 53.549,57.25 L 57.521,57.25 Q 58.153,57.25 58.604,56.799 L 60.41,54.993 L 62.125,56.708 Q 62.667,57.25 63.48,57.25 L 64.292,57.25 Q 64.924,57.25 65.375,56.799 L 68.987,53.187 Q 69.709,52.465 68.987,51.743 L 67.452,50.208 Q 67,49.757 66.369,49.757 L 52.917,49.757 C 51.472,47.59 49.035,46.146 46.326,46.146 Z M 46.326,50.84 A 3.16,3.16 0 1 0 46.326,57.16 A 3.16,3.16 0 1 0 46.326,50.84 Z" />
+    </group>
+    <path
+        android:pathData="M 32.777,51.017 A 21.431,21.431 0 0 1 73.423,44.943 M 66.222,44.056 L 73.423,44.943 L 75.058,37.873"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.881" />
+    <path
+        android:pathData="M 75.223,56.983 A 21.431,21.431 0 0 1 34.577,63.057 M 41.778,63.944 L 34.577,63.057 L 32.942,70.127"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.881" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M 46.326,46.146 C 41.993,46.146 38.472,49.666 38.472,54 C 38.472,58.334 41.993,61.854 46.326,61.854 C 49.576,61.854 52.285,59.959 53.549,57.25 L 57.521,57.25 Q 58.153,57.25 58.604,56.799 L 60.41,54.993 L 62.125,56.708 Q 62.667,57.25 63.48,57.25 L 64.292,57.25 Q 64.924,57.25 65.375,56.799 L 68.987,53.187 Q 69.709,52.465 68.987,51.743 L 67.452,50.208 Q 67,49.757 66.369,49.757 L 52.917,49.757 C 51.472,47.59 49.035,46.146 46.326,46.146 Z M 46.326,50.84 A 3.16,3.16 0 1 0 46.326,57.16 A 3.16,3.16 0 1 0 46.326,50.84 Z" />
+</vector>
