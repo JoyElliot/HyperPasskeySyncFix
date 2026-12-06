@@ -7,11 +7,11 @@ val moduleVersionName = providers.gradleProperty("MODULE_VERSION_NAME").get()
 
 android {
     enableKotlin = false
-    namespace = "dev.localtest.xiaomicloudsync"
+    namespace = "io.github.joyelliot.hyperpasskeysyncfix"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "dev.localtest.xiaomicloudsync"
+        applicationId = "io.github.joyelliot.hyperpasskeysyncfix"
         minSdk = 34
         targetSdk = 37
         versionCode = moduleVersionCode

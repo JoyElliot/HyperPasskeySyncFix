@@ -43,7 +43,7 @@ val generatePayloadHeader = tasks.register("generatePayloadHeader") {
 
 android {
     enableKotlin = false
-    namespace = "dev.localtest.xiaomicloudsync.zygisk"
+    namespace = "io.github.joyelliot.hyperpasskeysyncfix.zygisk"
     compileSdk = 37
     buildToolsVersion = "36.0.0"
     ndkVersion = "30.0.16248370"

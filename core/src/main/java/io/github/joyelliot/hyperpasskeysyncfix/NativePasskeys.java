@@ -1,4 +1,4 @@
-package dev.localtest.xiaomicloudsync;
+package io.github.joyelliot.hyperpasskeysyncfix;
 
 import android.content.Context;
 import android.os.Binder;

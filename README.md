@@ -26,7 +26,7 @@ An LSPosed / standalone Zygisk fix for Xiaomi's native passkey cloud sync on old
 
 ### 方式一：LSPosed 版（APK）
 
-1. 从 [Releases](https://github.com/JoyElliot/HyperPasskeySyncFix/releases) 下载并安装 `HyperPasskeySyncFix-v<版本号>.apk`。
+1. 从 [Releases](https://github.com/JoyElliot/HyperPasskeySyncFix/releases) 下载并安装 `HyperPasskeySyncFix-v<版本号>.apk`（从 `0.19.0` 及更早版本升级时，由于包名已变更为 `io.github.joyelliot.hyperpasskeysyncfix`，请先卸载旧版 `dev.localtest.xiaomicloudsync` 再安装并重新启用作用域）。
 2. 在支持 API 102 的 LSPosed 中启用模块，选择 `com.miui.cloudservice` 和 `com.miui.passwords` 作为作用域。
 3. 重启这两个作用域应用，打开系统密码管理中的「同步此设备」。本机变更会请求系统同步，云端变更由系统后台任务拉取。
 

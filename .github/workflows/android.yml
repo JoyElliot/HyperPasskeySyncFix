@@ -83,7 +83,7 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
           apk=unsigned/app-release-unsigned.apk
           analyzer="$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
-          [[ "$("$analyzer" manifest application-id "$apk")" == dev.localtest.xiaomicloudsync ]]
+          [[ "$("$analyzer" manifest application-id "$apk")" == io.github.joyelliot.hyperpasskeysyncfix ]]
           version="$("$analyzer" manifest version-name "$apk")"
           version_code="$("$analyzer" manifest version-code "$apk")"
           if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then

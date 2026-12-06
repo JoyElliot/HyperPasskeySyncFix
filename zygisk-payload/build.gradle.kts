@@ -4,7 +4,7 @@ plugins {
 
 android {
     enableKotlin = false
-    namespace = "dev.localtest.xiaomicloudsync.zygisk.payload"
+    namespace = "io.github.joyelliot.hyperpasskeysyncfix.zygisk.payload"
     compileSdk = 37
     buildToolsVersion = "36.0.0"
 

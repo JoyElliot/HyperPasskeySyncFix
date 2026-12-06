@@ -1,10 +1,10 @@
-package dev.localtest.xiaomicloudsync.zygisk;
+package io.github.joyelliot.hyperpasskeysyncfix.zygisk;
 
 import android.annotation.SuppressLint;
 import android.util.Log;
 
-import dev.localtest.xiaomicloudsync.HookRuntime;
-import dev.localtest.xiaomicloudsync.PasskeySyncInstaller;
+import io.github.joyelliot.hyperpasskeysyncfix.HookRuntime;
+import io.github.joyelliot.hyperpasskeysyncfix.PasskeySyncInstaller;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;

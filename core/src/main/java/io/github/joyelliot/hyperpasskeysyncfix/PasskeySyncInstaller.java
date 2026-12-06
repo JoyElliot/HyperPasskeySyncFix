@@ -1,4 +1,4 @@
-package dev.localtest.xiaomicloudsync;
+package io.github.joyelliot.hyperpasskeysyncfix;
 
 import android.accounts.Account;
 import android.app.Application;
@@ -28,7 +28,8 @@ public final class PasskeySyncInstaller {
     private static final String CLOUD = PasskeyBridge.CLOUD;
     private static final String FIDO_ASM = "com.fido.asm";
     private static final String FIDO_CALLBACK = "com.miui.credential.ICredentialPassService";
-    private static final String ACTIVE_BACKEND_KEY = "dev.localtest.xiaomicloudsync.activeBackend";
+    private static final String ACTIVE_BACKEND_KEY = "io.github.joyelliot.hyperpasskeysyncfix.activeBackend";
+    private static final String LEGACY_ACTIVE_BACKEND_KEY = "dev.localtest.xiaomicloudsync.activeBackend";
 
     private final HookRuntime runtime;
     private final AtomicBoolean gateLogged = new AtomicBoolean();
@@ -64,12 +65,16 @@ public final class PasskeySyncInstaller {
         String backend = runtime.backendName();
         synchronized (System.getProperties()) {
             String existing = System.getProperty(ACTIVE_BACKEND_KEY);
+            if (existing == null) {
+                existing = System.getProperty(LEGACY_ACTIVE_BACKEND_KEY);
+            }
             if (existing != null) {
                 runtime.log(Log.WARN, TAG, "Passkey sync hooks already active via " + existing
                         + "; skipping " + backend + " in " + process);
                 return;
             }
             System.setProperty(ACTIVE_BACKEND_KEY, backend);
+            System.setProperty(LEGACY_ACTIVE_BACKEND_KEY, backend);
         }
 
         boolean activated = false;
@@ -103,6 +108,9 @@ public final class PasskeySyncInstaller {
         synchronized (System.getProperties()) {
             if (backend.equals(System.getProperty(ACTIVE_BACKEND_KEY))) {
                 System.clearProperty(ACTIVE_BACKEND_KEY);
+            }
+            if (backend.equals(System.getProperty(LEGACY_ACTIVE_BACKEND_KEY))) {
+                System.clearProperty(LEGACY_ACTIVE_BACKEND_KEY);
             }
         }
     }

@@ -21,7 +21,7 @@ constexpr const char *kLogTag = "XiaomiCloudSyncTest";
 constexpr const char *kCloudPackage = "com.miui.cloudservice";
 constexpr const char *kPasswordsPackage = "com.miui.passwords";
 constexpr const char *kPasswordsSyncProcess = "com.miui.passwords:sync";
-constexpr const char *kBootstrapClass = "dev.localtest.xiaomicloudsync.zygisk.ZygiskBootstrap";
+constexpr const char *kBootstrapClass = "io.github.joyelliot.hyperpasskeysyncfix.zygisk.ZygiskBootstrap";
 
 constexpr jsize kCloudLen = 21;
 constexpr jsize kPasswordsLen = 18;

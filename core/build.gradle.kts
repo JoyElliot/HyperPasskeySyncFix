@@ -4,7 +4,7 @@ plugins {
 
 android {
     enableKotlin = false
-    namespace = "dev.localtest.xiaomicloudsync.core"
+    namespace = "io.github.joyelliot.hyperpasskeysyncfix.core"
     compileSdk = 37
 
     defaultConfig {
