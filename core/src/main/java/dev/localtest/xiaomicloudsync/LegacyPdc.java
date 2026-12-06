@@ -9,7 +9,6 @@ import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -42,17 +41,10 @@ final class LegacyPdc {
     private final Field success;
     private final Field data;
 
-    LegacyPdc(ClassLoader loader) throws ReflectiveOperationException {
-        request = loader.loadClass("d7.g").getDeclaredMethod("I", String.class, HashMap.class, boolean.class);
-        Class<?> response = loader.loadClass("O3.a");
-        success = response.getDeclaredField("a");
-        data = response.getDeclaredField("f");
-        if (!Modifier.isStatic(request.getModifiers()) || !response.isAssignableFrom(request.getReturnType())) {
-            throw new NoSuchMethodException(request.toString());
-        }
-        if (success.getType() != boolean.class || data.getType().isPrimitive()) {
-            throw new NoSuchFieldException(response.getName() + " result fields");
-        }
+    LegacyPdc(Method request, Field success, Field data) {
+        this.request = request;
+        this.success = success;
+        this.data = data;
     }
 
     long masterKeyVersion() throws Exception {
@@ -91,7 +83,7 @@ final class LegacyPdc {
     Receipt write(Record current, JSONObject passkey) throws Exception {
         JSONObject record = new JSONObject().put("type", "fido").put("status", "normal")
                 .put("uniqueKey", passkey.getString("fidoUniqueId")).put("contentJson", passkey);
-        HashMap<String, String> fields = new HashMap<>();
+        HashMap<String, String> fields = new HashMap<>(4);
         if (current != null) {
             record.put("id", current.id);
             fields.put("eTag", Long.toString(current.etag));
@@ -110,7 +102,7 @@ final class LegacyPdc {
     }
 
     private Receipt changeStatus(Record current, String operation) throws Exception {
-        HashMap<String, String> fields = new HashMap<>();
+        HashMap<String, String> fields = new HashMap<>(4);
         fields.put("type", "fido");
         fields.put("id", current.id);
         fields.put("eTag", Long.toString(current.etag));
@@ -119,7 +111,7 @@ final class LegacyPdc {
 
     private JSONObject index(String name, String begin, String end, boolean reverse, int limit)
             throws Exception {
-        HashMap<String, String> fields = new HashMap<>();
+        HashMap<String, String> fields = new HashMap<>(8);
         fields.put("indexName", name);
         fields.put("beginKey", begin);
         fields.put("endKey", end);

@@ -2,7 +2,6 @@ package dev.localtest.xiaomicloudsync;
 
 import android.accounts.Account;
 import android.app.Application;
-import android.content.ContentProviderClient;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -10,23 +9,22 @@ import android.content.SyncResult;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Binder;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcel;
 import android.util.Log;
 
+import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class PasskeySyncInstaller {
+    static final String PASSWORDS = "com.miui.passwords";
     private static final String TAG = "XiaomiCloudSyncTest";
-    private static final String PASSWORDS = "com.miui.passwords";
     private static final String CLOUD = PasskeyBridge.CLOUD;
     private static final String FIDO_ASM = "com.fido.asm";
     private static final String FIDO_CALLBACK = "com.miui.credential.ICredentialPassService";
@@ -41,13 +39,16 @@ public final class PasskeySyncInstaller {
 
     private final ThreadLocal<ScheduledSync> stockSync = new ThreadLocal<>();
     private final ThreadLocal<Account> legacyAccount = new ThreadLocal<>();
+    // Cached dynamic field path from RequestEnv to its ThreadLocal token cache.
+    private volatile Field[] tokenFieldChain;
+    private volatile boolean tokenChainResolved;
 
     public PasskeySyncInstaller(HookRuntime runtime) {
         this.runtime = runtime;
     }
 
     public void onPackageReady(boolean firstPackage, String name, ClassLoader loader) {
-        if (!firstPackage || !"marble".equals(Build.DEVICE)) {
+        if (!firstPackage) {
             return;
         }
 
@@ -73,20 +74,20 @@ public final class PasskeySyncInstaller {
         boolean activated = false;
         try (HookGroup hooks = new HookGroup()) {
             if (isCloudMain) {
-                registerCloudGate(loader, hooks);
-                registerVersionReader(loader, hooks);
+                TargetResolver.CloudTargets targets = TargetResolver.resolveCloud(loader, runtime);
+                registerCloudGate(targets, hooks);
+                registerVersionReader(targets, hooks);
             } else if (isPasswordsSync) {
-                Method account = xiaomiAccount(loader);
-                Field app = passwordsAppField(loader);
-                registerPasskeySync(loader, hooks, account, app);
-                registerNativeEvents(loader, hooks, account, app);
+                TargetResolver.PasswordsSyncTargets targets = TargetResolver.resolvePasswordsSync(loader, runtime);
+                registerPasskeySync(targets, hooks);
+                registerNativeEvents(targets, hooks);
             } else {
                 registerScheduling(loader, hooks);
             }
             hooks.activate();
             activated = true;
             runtime.log(Log.INFO, TAG, "Passkey sync hooks active in " + process + " (" + backend + ")");
-        } catch (ReflectiveOperationException failure) {
+        } catch (ReflectiveOperationException | IOException failure) {
             runtime.log(Log.WARN, TAG, "Incompatible hook targets in " + process + ": " + failure);
         } catch (RuntimeException | LinkageError failure) {
             logFailure("Hook setup in " + process, failure);
@@ -105,13 +106,11 @@ public final class PasskeySyncInstaller {
         }
     }
 
-    private void registerCloudGate(ClassLoader loader, HookGroup hooks) throws ReflectiveOperationException {
-        Class<?> appKeys = loader.loadClass("B2.a");
-        Method supportsFido = requiredMethod(appKeys, "e", boolean.class);
-        runtime.deoptimize(appKeys.getDeclaredMethod("f", Context.class));
-        Class<?> passwordSync = loader.loadClass("y2.a");
-        runtime.deoptimize(passwordSync.getDeclaredMethod("g", Context.class, String.class));
-        hooks.intercept(supportsFido, chain -> {
+    private void registerCloudGate(TargetResolver.CloudTargets targets, HookGroup hooks) {
+        for (Method caller : targets.cloudGateDeopt()) {
+            safeDeoptimize(caller);
+        }
+        hooks.intercept(targets.supportsFido(), chain -> {
             if (gateLogged.compareAndSet(false, true)) {
                 runtime.log(Log.INFO, TAG, "Skipped modern FIDO initialization in CloudService");
             }
@@ -119,20 +118,13 @@ public final class PasskeySyncInstaller {
         });
     }
 
-    private void registerVersionReader(ClassLoader loader, HookGroup hooks) throws ReflectiveOperationException {
-        Class<?> stub = loader.loadClass(PasskeyBridge.KEYBOX_DESCRIPTOR + "$Stub");
-        Method onTransact = requiredMethod(stub, "onTransact", boolean.class,
-                int.class, Parcel.class, Parcel.class, int.class);
-        Method cloudApp = requiredStatic(loader.loadClass(CLOUD + ".CloudApp").getDeclaredMethod("g"),
-                Context.class);
-        Method account = xiaomiAccount(loader);
-        Class<?> keyBag = loader.loadClass("vendor.xiaomi.hardware.mikeybag.IMiKeyBagService");
-        Method nativeService = requiredStatic(loader.loadClass("R1.g").getDeclaredMethod("e"), keyBag);
-        Method nativeVersion = keyBag.getMethod("getMasterKeyVersion", String.class);
-        if (nativeVersion.getReturnType() != long.class || Modifier.isStatic(nativeVersion.getModifiers())) {
-            throw new NoSuchMethodException(nativeVersion.toString());
-        }
-        hooks.intercept(onTransact, chain -> {
+    private void registerVersionReader(TargetResolver.CloudTargets targets, HookGroup hooks) {
+        Method cloudApp = targets.cloudAppContext();
+        Method account = targets.accountLookup();
+        Method nativeService = targets.keyBagServiceGetter();
+        Method nativeVersion = targets.keyBagMasterKeyVersion();
+
+        hooks.intercept(targets.keyBoxOnTransact(), chain -> {
             if ((Integer) chain.getArg(0) != PasskeyBridge.TA_VERSION_TRANSACTION) {
                 return chain.proceed();
             }
@@ -168,12 +160,12 @@ public final class PasskeySyncInstaller {
         });
     }
 
-    private void registerPasskeySync(ClassLoader loader, HookGroup hooks, Method accountLookup, Field app)
-            throws ReflectiveOperationException {
-        PasskeyBridge.Targets targets = PasskeyBridge.resolveTargets(loader, accountLookup);
-        Method onPerformSync = requiredMethod(loader.loadClass("T3.e"), "onPerformSync", void.class,
-                Account.class, Bundle.class, String.class, ContentProviderClient.class, SyncResult.class);
-        hooks.intercept(onPerformSync, chain -> {
+    private void registerPasskeySync(TargetResolver.PasswordsSyncTargets targets, HookGroup hooks) {
+        Method accountLookup = targets.accountLookup();
+        Field app = targets.passwordsAppField();
+        Method cloudEnvironment = targets.cloudEnvGetter();
+
+        hooks.intercept(targets.onPerformSync(), chain -> {
             stockSync.set(new ScheduledSync((Account) chain.getArg(0), (SyncResult) chain.getArg(4)));
             try {
                 return chain.proceed();
@@ -181,7 +173,6 @@ public final class PasskeySyncInstaller {
                 stockSync.remove();
             }
         });
-        Class<?> fidoSync = loader.loadClass("O2.e");
         hooks.intercept(accountLookup, chain -> {
             Object current = chain.proceed();
             Account expected = legacyAccount.get();
@@ -190,40 +181,32 @@ public final class PasskeySyncInstaller {
             }
             return current;
         });
-        Class<?> requestEnvironment = loader.loadClass("Q2.a");
-        runtime.deoptimize(requestEnvironment.getDeclaredMethod("w"));
-        runtime.deoptimize(requestEnvironment.getDeclaredMethod("z"));
-        Method cloudEnvironment = requiredStatic(loader.loadClass("R3.c").getDeclaredMethod("b"),
-                requestEnvironment);
-        Field environmentBuilder = requestEnvironment.getDeclaredField("b");
-        Field tokenProvider = loader.loadClass("X3.a").getDeclaredField("b");
-        Field cache = loader.loadClass("M4.h").getDeclaredField("b");
-        if (environmentBuilder.getType().isPrimitive() || tokenProvider.getType().isPrimitive()
-                || !ThreadLocal.class.isAssignableFrom(cache.getType())) {
-            throw new NoSuchFieldException("Unexpected cloud request environment fields");
+        for (Method caller : targets.deoptCallers()) {
+            safeDeoptimize(caller);
         }
-        runtime.deoptimize(loader.loadClass("P2.d").getDeclaredMethod("d", Bundle.class));
-        runtime.deoptimize(requestEnvironment.getDeclaredMethod("t"));
-        hooks.intercept(requiredMethod(fidoSync, "c", void.class), chain -> {
+
+        hooks.intercept(targets.fidoSyncDownload(), chain -> {
             ScheduledSync run = stockSync.get();
             if (run != null && run.account != null && run.result != null) {
                 SyncResult frameworkResult = run.result;
                 try {
-                    Object builder = environmentBuilder.get(cloudEnvironment.invoke(null));
-                    @SuppressWarnings("unchecked")
-                    ThreadLocal<Object> requestToken = (ThreadLocal<Object>) cache.get(tokenProvider.get(builder));
-                    Object stockToken = requestToken.get();
+                    ThreadLocal<Object> requestToken = resolveRequestTokenCache(cloudEnvironment);
+                    Object stockToken = requestToken != null ? requestToken.get() : null;
                     PasskeyBridge.Report report;
                     legacyAccount.set(run.account);
-                    requestToken.remove();
+                    if (requestToken != null) {
+                        requestToken.remove();
+                    }
                     try {
-                        PasskeyBridge bridge = new PasskeyBridge((Application) app.get(null), targets);
+                        PasskeyBridge bridge = new PasskeyBridge((Application) app.get(null), targets.bridgeTargets());
                         report = bridge.sync(run.account);
                     } finally {
                         legacyAccount.remove();
-                        requestToken.remove();
-                        if (stockToken != null) {
-                            requestToken.set(stockToken);
+                        if (requestToken != null) {
+                            requestToken.remove();
+                            if (stockToken != null) {
+                                requestToken.set(stockToken);
+                            }
                         }
                     }
                     if (report != null) {
@@ -245,17 +228,36 @@ public final class PasskeySyncInstaller {
             }
             return null;
         });
-        // The phone's KeyBag ABI cannot service the modern FIDO sync path.
+        // The device's legacy KeyBag ABI cannot service the modern FIDO sync path.
         // These three methods belong to FIDO only; the Passwords adapter remains native.
-        hooks.intercept(requiredMethod(fidoSync, "b", void.class), chain -> null);
-        hooks.intercept(requiredMethod(fidoSync, "e", void.class), chain -> null);
+        hooks.intercept(targets.fidoSyncUpload(), chain -> null);
+        hooks.intercept(targets.fidoSyncExpired(), chain -> null);
     }
 
-    private void registerNativeEvents(ClassLoader loader, HookGroup hooks, Method accountLookup, Field appField)
-            throws ReflectiveOperationException {
-        Method onTransact = requiredMethod(loader.loadClass("O2.a"), "onTransact", boolean.class,
-                int.class, Parcel.class, Parcel.class, int.class);
-        hooks.intercept(onTransact, chain -> {
+    private ThreadLocal<Object> resolveRequestTokenCache(Method cloudEnvironment) {
+        try {
+            Object env = cloudEnvironment.invoke(null);
+            if (env == null) return null;
+            if (!tokenChainResolved) {
+                Field[] discovered = TargetResolver.findThreadLocalFieldChain(env);
+                if (discovered != null) {
+                    tokenFieldChain = discovered;
+                    tokenChainResolved = true;
+                } else {
+                    return null;
+                }
+            }
+            Field[] chain = tokenFieldChain;
+            return chain != null ? TargetResolver.readThreadLocal(env, chain) : null;
+        } catch (Exception | LinkageError ignored) {
+            return null;
+        }
+    }
+
+    private void registerNativeEvents(TargetResolver.PasswordsSyncTargets targets, HookGroup hooks) {
+        Method accountLookup = targets.accountLookup();
+        Field appField = targets.passwordsAppField();
+        hooks.intercept(targets.nativeCallbackOnTransact(), chain -> {
             if ((Integer) chain.getArg(0) != 1 || !(chain.getThisObject() instanceof Binder instance)
                     || !FIDO_CALLBACK.equals(instance.getInterfaceDescriptor())) {
                 return chain.proceed();
@@ -299,15 +301,15 @@ public final class PasskeySyncInstaller {
     }
 
     private void registerScheduling(ClassLoader loader, HookGroup hooks) throws ReflectiveOperationException {
-        Field instance = passwordsAppField(loader);
-        Method accountLookup = xiaomiAccount(loader);
-        hooks.intercept(requiredMethod(instance.getDeclaringClass(), "onCreate", void.class), chain -> {
+        Field instance = TargetResolver.resolvePasswordsAppField(loader);
+        Method accountLookup = TargetResolver.xiaomiAccount(loader);
+        hooks.intercept(TargetResolver.requiredMethod(instance.getDeclaringClass(), "onCreate", void.class), chain -> {
             Object result = chain.proceed();
             requestSoon((Application) chain.getThisObject(), accountLookup);
             return result;
         });
         Class<?> provider = loader.loadClass(PASSWORDS + ".datacenter.db.PrivacyDataProvider");
-        Method update = requiredMethod(provider, "update", int.class, Uri.class, ContentValues.class,
+        Method update = TargetResolver.requiredMethod(provider, "update", int.class, Uri.class, ContentValues.class,
                 String.class, String[].class);
         hooks.intercept(update, chain -> {
             Object result = chain.proceed();
@@ -351,38 +353,16 @@ public final class PasskeySyncInstaller {
         }, 1500);
     }
 
+    private void safeDeoptimize(Method method) {
+        try {
+            runtime.deoptimize(method);
+        } catch (RuntimeException | LinkageError failure) {
+            runtime.log(Log.WARN, TAG, "Optional deoptimize skipped for " + method.getName() + ": " + failure);
+        }
+    }
+
     private static boolean callerIs(Context app, int uid, String packageName) throws PackageManager.NameNotFoundException {
         return app != null && app.getPackageManager().getPackageUid(packageName, 0) == uid;
-    }
-
-    private static Method xiaomiAccount(ClassLoader loader) throws ReflectiveOperationException {
-        return requiredStatic(loader.loadClass("miui.accounts.ExtraAccountManager")
-                .getMethod("getXiaomiAccount", Context.class), Account.class);
-    }
-
-    private static Field passwordsAppField(ClassLoader loader) throws ReflectiveOperationException {
-        Field instance = loader.loadClass(PASSWORDS + ".PasswordsApp").getDeclaredField("g");
-        if (!Modifier.isStatic(instance.getModifiers()) || !Application.class.isAssignableFrom(instance.getType())) {
-            throw new NoSuchFieldException(instance.toString());
-        }
-        instance.setAccessible(true);
-        return instance;
-    }
-
-    private static Method requiredMethod(Class<?> type, String name, Class<?> returnType, Class<?>... parameters)
-            throws NoSuchMethodException {
-        Method method = type.getDeclaredMethod(name, parameters);
-        if (method.getReturnType() != returnType) {
-            throw new NoSuchMethodException(method.toString());
-        }
-        return method;
-    }
-
-    private static Method requiredStatic(Method method, Class<?> returnType) throws NoSuchMethodException {
-        if (!Modifier.isStatic(method.getModifiers()) || !returnType.isAssignableFrom(method.getReturnType())) {
-            throw new NoSuchMethodException(method.toString());
-        }
-        return method;
     }
 
     private void logFailure(String operation, Throwable failure) {

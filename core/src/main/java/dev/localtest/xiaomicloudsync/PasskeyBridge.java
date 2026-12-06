@@ -20,7 +20,6 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
@@ -92,21 +91,6 @@ final class PasskeyBridge {
         pdc = targets.pdc();
         resolver = context.getContentResolver();
         cursors = context.getSharedPreferences("xiaomi_legacy_passkey_cursors", Context.MODE_PRIVATE);
-    }
-
-    static Targets resolveTargets(ClassLoader loader, Method account) throws ReflectiveOperationException {
-        Method switchEnabled = loader.loadClass("w2.d").getDeclaredMethod("l");
-        if (switchEnabled.getReturnType() != boolean.class || !Modifier.isStatic(switchEnabled.getModifiers())) {
-            throw new NoSuchMethodException(switchEnabled.toString());
-        }
-        Class<?> keyInfo = loader.loadClass("com.xiaomi.micloudkeybag.KeyBagKeyInfo");
-        Field creator = keyInfo.getField("CREATOR");
-        Field version = keyInfo.getDeclaredField("a");
-        if (!Modifier.isStatic(creator.getModifiers()) || !Parcelable.Creator.class.isAssignableFrom(creator.getType())
-                || Modifier.isStatic(version.getModifiers()) || version.getType() != long.class) {
-            throw new NoSuchFieldException(keyInfo.getName() + " parcel format");
-        }
-        return new Targets(account, switchEnabled, new LegacyPdc(loader), creator, version);
     }
 
     Report sync(Account account) throws Exception {
