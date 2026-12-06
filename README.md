@@ -26,14 +26,14 @@ An LSPosed / standalone Zygisk fix for Xiaomi's native passkey cloud sync on old
 
 ### 方式一：LSPosed 版（APK）
 
-1. 从 [Releases](https://github.com/JoyElliot/HyperPasskeySyncFix/releases) 下载并安装 `HyperPasskeySyncFix-v<版本号>.apk`（从 `0.19.0` 及更早版本升级时，由于包名已变更为 `io.github.joyelliot.hyperpasskeysyncfix`，请先卸载旧版 `dev.localtest.xiaomicloudsync` 再安装并重新启用作用域）。
-2. 在支持 API 102 的 LSPosed 中启用模块，选择 `com.miui.cloudservice` 和 `com.miui.passwords` 作为作用域。
+1. 从 [LSPosed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.joyelliot.hyperpasskeysyncfix) 或 [GitHub Releases](https://github.com/JoyElliot/HyperPasskeySyncFix/releases) 下载并安装 `HyperPasskeySyncFix-v<版本号>.apk`（从 `0.19.0` 及更早版本升级时，由于包名已变更为 `io.github.joyelliot.hyperpasskeysyncfix`，请先卸载旧版 `dev.localtest.xiaomicloudsync` 再安装并重新启用作用域）。
+2. 在支持 API 102 的 LSPosed 中启用模块，选择 `com.miui.cloudservice` 和 `com.miui.passwords` 作为作用域；后续可通过 LSPosed Manager 内置仓库直接检查更新。
 3. 重启这两个作用域应用，打开系统密码管理中的「同步此设备」。本机变更会请求系统同步，云端变更由系统后台任务拉取。
 
 ### 方式二：Zygisk 独立版（ZIP）
 
 1. 确认设备已启用 Zygisk（Zygisk Next / ReZygisk / Magisk 内置 Zygisk）；若此前启用了 LSPosed 版，请先在 LSPosed 中停用。
-2. 从 [Releases](https://github.com/JoyElliot/HyperPasskeySyncFix/releases) 下载 `HyperPasskeySyncFix-Zygisk-v<版本号>.zip`，在 KernelSU / FinaSU / Magisk / APatch 中刷入并重启设备。
+2. 从 [Releases](https://github.com/JoyElliot/HyperPasskeySyncFix/releases) 下载 `HyperPasskeySyncFix-Zygisk-v<版本号>.zip`，在 KernelSU / FinaSU / Magisk / APatch 中刷入并重启设备；模块内置 `updateJson`，后续正式版可在 Root 管理器中直接在线检测并更新。
 3. 重启后打开系统密码管理中的「同步此设备」即可使用。模块在除 `com.miui.cloudservice`、`com.miui.passwords` 与 `com.miui.passwords:sync` 之外的所有进程中会立即自行卸载（`DLCLOSE_MODULE_LIBRARY`）。
 
 模块调用原厂签名的 FIDO 服务封装和导入凭据，并复用小米原厂账号认证发出云请求。系统 APK、HAL 和 TEE 固件继续由设备上的原厂签名组件提供。
@@ -72,4 +72,4 @@ git clone --recursive https://github.com/JoyElliot/HyperPasskeySyncFix.git
 
 更新 [gradle.properties](gradle.properties) 中的 `MODULE_VERSION_CODE` 和 `MODULE_VERSION_NAME`（LSPosed APK 与 Zygisk `module.prop` 共用此版本），将改动合入 `main`，然后推送与 `MODULE_VERSION_NAME` 一致的 `v<版本号>` 标签。使用带注释的标签时，标签说明会成为发布说明。
 
-GitHub Actions 会从该标签同时构建 release 版 LSPosed APK 与 Zygisk ZIP，核对两者的身份与版本，用 `release` 环境中的原发布密钥为 APK 签名并校验证书指纹，然后将两个产物一起发布到 [GitHub Releases](https://github.com/JoyElliot/HyperPasskeySyncFix/releases)。构建或上传失败时，可以在 Actions 中重新运行该标签的任务。
+GitHub Actions 会从该标签同时构建 release 版 LSPosed APK 与 Zygisk ZIP，核对两者的身份与版本，用 `release` 环境中的原发布密钥为 APK 签名并校验证书指纹，然后将两个产物一起发布到 [GitHub Releases](https://github.com/JoyElliot/HyperPasskeySyncFix/releases)。正式版（非 Pre-release）还会自动更新 `update` 分支上的 `update.json` 与 `changelog.md` 供 Zygisk 管理器在线更新；若在 `release` 环境中配置了具有 `public_repo` 权限的 `LSPOSED_REPO_TOKEN`，CI 也会同步将已签名 APK 发布到 [LSPosed 模块仓库](https://github.com/Xposed-Modules-Repo/io.github.joyelliot.hyperpasskeysyncfix)。构建或上传失败时，可以在 Actions 中重新运行该标签的任务。

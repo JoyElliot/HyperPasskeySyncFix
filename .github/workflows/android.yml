@@ -79,6 +79,7 @@ jobs:
           name: zygisk-release
           path: zygisk-dist
       - name: Check APK and Zygisk ZIP identities against tag
+        id: identity
         run: |
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
           apk=unsigned/app-release-unsigned.apk
@@ -97,9 +98,11 @@ jobs:
           grep -qx 'id=hyperpasskey_sync_fix' <<< "$prop"
           grep -qx "version=$GITHUB_REF_NAME" <<< "$prop"
           grep -qx "versionCode=$version_code" <<< "$prop"
+          grep -qx "updateJson=https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/update/update.json" <<< "$prop"
           unzip -l "$zygisk_src" | grep -q 'zygisk/arm64-v8a.so'
           unzip -l "$zygisk_src" | grep -q 'zygisk/armeabi-v7a.so'
           cp "$zygisk_src" "HyperPasskeySyncFix-Zygisk-$GITHUB_REF_NAME.zip"
+          printf 'version=%s\nversion_code=%s\n' "$version" "$version_code" >> "$GITHUB_OUTPUT"
       - name: Sign APK and verify the release certificate
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -118,6 +121,7 @@ jobs:
           [[ "$fingerprint" == 71bad2d3ab344209160617f3693cf0e3afc86587f4923d10a8fedb3470067177 ]]
           sha256sum "$asset" "HyperPasskeySyncFix-Zygisk-$GITHUB_REF_NAME.zip"
       - name: Publish GitHub Release
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -125,12 +129,13 @@ jobs:
           tag="$GITHUB_REF_NAME"
           apk_asset="HyperPasskeySyncFix-$tag.apk"
           zygisk_asset="HyperPasskeySyncFix-Zygisk-$tag.zip"
+          already_published=false
           if existing=$(gh release view "$tag" --json isDraft,assets); then
             if [[ $(jq -r .isDraft <<< "$existing") == false ]]; then
               jq -e --arg a "$apk_asset" --arg z "$zygisk_asset" \
                 'any(.assets[]; .name == $a and .state == "uploaded") and any(.assets[]; .name == $z and .state == "uploaded")' <<< "$existing"
               echo "Release $tag is already published."
-              exit 0
+              already_published=true
             fi
           else
             ref=$(gh api "repos/$GH_REPO/git/ref/tags/$tag")
@@ -142,5 +147,132 @@ jobs:
               gh release create "$tag" --verify-tag --draft --title "$tag" --generate-notes
             fi
           fi
-          gh release upload "$tag" "$apk_asset" "$zygisk_asset" --clobber
-          gh release edit "$tag" --draft=false
+          if [[ "$already_published" == false ]]; then
+            gh release upload "$tag" "$apk_asset" "$zygisk_asset" --clobber
+            gh release edit "$tag" --draft=false
+          fi
+          release_meta=$(gh release view "$tag" --json isPrerelease,body)
+          is_prerelease=$(jq -r .isPrerelease <<< "$release_meta")
+          jq -r '.body // ""' <<< "$release_meta" > "$RUNNER_TEMP/published-notes.md"
+          printf 'is_prerelease=%s\n' "$is_prerelease" >> "$GITHUB_OUTPUT"
+      - name: Update Zygisk updateJson branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION_CODE: ${{ steps.identity.outputs.version_code }}
+          IS_PRERELEASE: ${{ steps.release.outputs.is_prerelease }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            echo "Skipping Zygisk update.json for pre-release $tag."
+            exit 0
+          fi
+
+          umask 077
+          askpass=$(mktemp "$RUNNER_TEMP/git-askpass-XXXXXX")
+          trap 'rm -f -- "$askpass"' EXIT
+          cat <<'EOF' > "$askpass"
+          #!/usr/bin/env bash
+          case "$1" in
+            *Username*) printf '%s\n' 'x-access-token' ;;
+            *Password*) printf '%s\n' "$GH_TOKEN" ;;
+          esac
+          EOF
+          chmod 700 "$askpass"
+          export GIT_ASKPASS="$askpass"
+          export GIT_TERMINAL_PROMPT=0
+
+          work_dir="$RUNNER_TEMP/update-branch"
+          rm -rf "$work_dir"
+          mkdir -p "$work_dir"
+          cd "$work_dir"
+          git init -q -b update
+          git config credential.helper ""
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          remote="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git remote add origin "$remote"
+
+          if git ls-remote --exit-code --heads origin update >/dev/null 2>&1; then
+            git fetch --depth=1 origin update
+            git checkout -q -B update FETCH_HEAD
+            if [[ -f update.json ]]; then
+              current_code=$(jq -r '.versionCode // 0' update.json 2>/dev/null || echo 0)
+              if [[ "$current_code" =~ ^[0-9]+$ ]] && (( current_code > VERSION_CODE )); then
+                echo "Skipping Zygisk update.json: existing versionCode ($current_code) > $VERSION_CODE."
+                exit 0
+              fi
+            fi
+          fi
+
+          zip_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${tag}/HyperPasskeySyncFix-Zygisk-${tag}.zip"
+          changelog_url="https://raw.githubusercontent.com/${GITHUB_REPOSITORY}/update/changelog.md"
+          jq -n \
+            --arg version "$tag" \
+            --argjson versionCode "$VERSION_CODE" \
+            --arg zipUrl "$zip_url" \
+            --arg changelog "$changelog_url" \
+            '{version: $version, versionCode: $versionCode, zipUrl: $zipUrl, changelog: $changelog}' > update.json
+
+          if grep -q '[^[:space:]]' "$RUNNER_TEMP/published-notes.md" 2>/dev/null; then
+            cp "$RUNNER_TEMP/published-notes.md" changelog.md
+          else
+            printf '# %s\n\nSee %s/%s/releases/tag/%s\n' \
+              "$tag" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" > changelog.md
+          fi
+
+          if git rev-parse --verify HEAD >/dev/null 2>&1 && [[ -z "$(git status --porcelain)" ]]; then
+            echo "Zygisk update.json is already up to date."
+            exit 0
+          fi
+
+          git add update.json changelog.md
+          git commit -m "Update Zygisk updateJson to $tag"
+          git push origin HEAD:refs/heads/update
+      - name: Sync release to LSPosed repository
+        env:
+          LSPOSED_REPO: Xposed-Modules-Repo/io.github.joyelliot.hyperpasskeysyncfix
+          LSPOSED_REPO_TOKEN: ${{ secrets.LSPOSED_REPO_TOKEN }}
+          VERSION: ${{ steps.identity.outputs.version }}
+          VERSION_CODE: ${{ steps.identity.outputs.version_code }}
+          IS_PRERELEASE: ${{ steps.release.outputs.is_prerelease }}
+        run: |
+          if [[ -z "$LSPOSED_REPO_TOKEN" ]]; then
+            echo "::warning::LSPOSED_REPO_TOKEN is not set in the release environment; skipping sync to $LSPOSED_REPO."
+            exit 0
+          fi
+
+          export GH_TOKEN="$LSPOSED_REPO_TOKEN"
+          tag="$GITHUB_REF_NAME"
+          lsposed_tag="${VERSION_CODE}-${VERSION}"
+          apk_asset="HyperPasskeySyncFix-${tag}.apk"
+
+          if existing=$(gh release view "$lsposed_tag" --repo "$LSPOSED_REPO" --json isDraft,assets 2>/dev/null); then
+            if [[ $(jq -r .isDraft <<< "$existing") == false ]]; then
+              jq -e --arg a "$apk_asset" 'any(.assets[]; .name == $a and .state == "uploaded")' <<< "$existing"
+              echo "LSPosed repository release $lsposed_tag is already published."
+              exit 0
+            fi
+            gh release upload "$lsposed_tag" "$apk_asset" --repo "$LSPOSED_REPO" --clobber
+            gh release edit "$lsposed_tag" --repo "$LSPOSED_REPO" --draft=false
+            exit 0
+          fi
+
+          notes="$RUNNER_TEMP/lsposed-notes.md"
+          if grep -q '[^[:space:]]' "$RUNNER_TEMP/published-notes.md" 2>/dev/null; then
+            cp "$RUNNER_TEMP/published-notes.md" "$notes"
+          else
+            printf 'Release %s\n\nSee %s/%s/releases/tag/%s\n' \
+              "$tag" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" > "$notes"
+          fi
+
+          args=(
+            "$lsposed_tag" "$apk_asset"
+            --repo "$LSPOSED_REPO"
+            --target main
+            --title "$VERSION"
+            --notes-file "$notes"
+          )
+          if [[ "$IS_PRERELEASE" == "true" ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"

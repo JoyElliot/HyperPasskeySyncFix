@@ -6,6 +6,7 @@ plugins {
 
 val moduleVersionCode = providers.gradleProperty("MODULE_VERSION_CODE").get().toInt()
 val moduleVersionName = providers.gradleProperty("MODULE_VERSION_NAME").get()
+val updateJsonUrl = "https://raw.githubusercontent.com/JoyElliot/HyperPasskeySyncFix/update/update.json"
 val targetAbis = listOf("arm64-v8a", "armeabi-v7a")
 
 val payloadHeaderDir = layout.buildDirectory.dir("generated/payload")
@@ -98,6 +99,7 @@ fun registerZygiskZipTask(variantName: String) {
         val propFile = layout.buildDirectory.file("generated/module/$variantName/module.prop")
         inputs.property("versionCode", moduleVersionCode)
         inputs.property("versionName", moduleVersionName)
+        inputs.property("updateJsonUrl", updateJsonUrl)
         outputs.file(propFile)
         doLast {
             val out = propFile.get().asFile
@@ -110,6 +112,7 @@ fun registerZygiskZipTask(variantName: String) {
                     append("versionCode=").append(moduleVersionCode).append('\n')
                     append("author=JoyElliot\n")
                     append("description=修复移植 HyperOS 上的小米密钥云同步和通行密钥服务 / Restores cloud sync for Xiaomi keys and fixes passkey services on HyperOS ports.\n")
+                    append("updateJson=").append(updateJsonUrl).append('\n')
                 }
             )
         }
